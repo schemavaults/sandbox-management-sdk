@@ -83,7 +83,7 @@ const FIELDS: { field: string; meaning: ReactNode }[] = [
       <>
         Provider-specific settings:{" "}
         <InlineCode>{"{ docker: { image, user, network, pullPolicy, labels } }"}</InlineCode> or{" "}
-        <InlineCode>{"{ vercel: { image | runtime, region, networkPolicy, tags } }"}</InlineCode>.
+        <InlineCode>{"{ vercel: { image, region, networkPolicy, tags } }"}</InlineCode>.
       </>
     ),
   },

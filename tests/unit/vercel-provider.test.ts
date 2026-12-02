@@ -128,12 +128,23 @@ describe("VercelSandboxProvider", () => {
     expect(launcher?.args?.[1]).toContain("'npm run dev'");
   });
 
-  it("uses runtime instead of the default image when the spec asks for one", async () => {
+  it("uses the spec's image over the default image, and leaves the image to Vercel without either", async () => {
     const { api, manager } = setup();
-    const { id } = await manager.create({ spec: { providerOptions: { vercel: { runtime: "node24" } } } });
-    const params = api.sandboxes.get(id)!.params;
-    expect(params.runtime).toBe("node24");
-    expect(params.image).toBeUndefined();
+    const { id } = await manager.create({ spec: { providerOptions: { vercel: { image: "vercel/sandbox/node:24" } } } });
+    expect(api.sandboxes.get(id)!.params.image).toBe("vercel/sandbox/node:24");
+
+    const bare = new VercelSandboxProvider({ api, credentials });
+    await bare.create({ id: "bare", spec: {}, workdir: "/vercel/sandbox", ownerId: null, labels: {} });
+    expect(api.sandboxes.get("bare")!.params).not.toHaveProperty("image");
+  });
+
+  it("rejects the runtime option @vercel/sandbox 5 removed, instead of creating the default image", async () => {
+    const { api, manager } = setup();
+    const vercel = { runtime: "node24" } as never;
+    await expect(manager.create({ spec: { providerOptions: { vercel } } })).rejects.toThrow(
+      "spec.providerOptions.vercel.runtime is no longer supported; set image instead",
+    );
+    expect(api.sandboxes.size).toBe(0);
   });
 
   it("creates a custom workdir", async () => {
