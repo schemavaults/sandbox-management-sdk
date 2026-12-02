@@ -17,10 +17,8 @@ import type { ExecOptions, ExecResult, MainProcessInfo, NormalizedCommand, Sandb
 
 /** Per-sandbox options, set as `spec.providerOptions.vercel`. */
 export interface VercelSandboxOptions {
-  /** Vercel Container Registry image, e.g. `"vercel/sandbox/universal"`. */
+  /** Vercel Container Registry image, e.g. `"vercel/sandbox/universal"` or `"vercel/sandbox/node:24"`. */
   image?: string;
-  /** Legacy managed runtime, e.g. `"node24"`. Ignored when `image` is set. */
-  runtime?: string;
   /** Region, e.g. `"iad1"`. */
   region?: string;
   /**
@@ -83,7 +81,7 @@ export interface VercelSandboxProviderOptions {
   credentials?: VercelCredentials;
   /** Sandbox API; defaults to `Sandbox` from `@vercel/sandbox`. Inject a fake in tests. */
   api?: VercelSandboxApi;
-  /** Image used when the spec sets neither `image` nor `runtime`. */
+  /** Image used when the spec sets no `image`. Without either, Vercel uses `vercel/sandbox/universal`. */
   defaultImage?: string;
   defaultRegion?: string;
 }
@@ -118,13 +116,19 @@ export class VercelSandboxProvider implements SandboxProvider {
     if (input.spec.network !== undefined && options.networkPolicy !== undefined) {
       throw new SandboxError("Set spec.network or spec.providerOptions.vercel.networkPolicy, not both");
     }
-    const image = options.image ?? (options.runtime ? undefined : this.defaultImage);
+    // @vercel/sandbox 5 dropped `runtime` and ignores it, which would quietly create the default image instead.
+    if ("runtime" in options) {
+      throw new SandboxError(
+        'spec.providerOptions.vercel.runtime is no longer supported; set image instead, e.g. "vercel/sandbox/node:al-24" for node24',
+      );
+    }
+    const image = options.image ?? this.defaultImage;
     const api = await this.api();
     const sandbox = await api.create({
       ...this.credentials,
       name: input.id,
       persistent: true,
-      ...(image ? { image } : options.runtime ? { runtime: options.runtime } : {}),
+      ...(image && { image }),
       ports: input.spec.ports,
       timeout: input.spec.timeoutMs,
       resources: input.spec.resources?.vcpus ? { vcpus: input.spec.resources.vcpus } : undefined,

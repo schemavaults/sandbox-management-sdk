@@ -1,6 +1,6 @@
 {
   "name": "@schemavaults/sandbox-management-sdk",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Universal sandbox management SDK: create, set up, start, stop, resume and list sandboxes across Docker and Vercel Sandbox.",
   "license": "MIT",
   "private": false,
@@ -84,7 +84,7 @@
   },
   "peerDependencies": {
     "@schemavaults/dbh": ">=0.14.0",
-    "@vercel/sandbox": "^3.9.0",
+    "@vercel/sandbox": "^5.0.0",
     "dockerode": "^4.0.0 || ^5.0.0",
     "kysely": ">=0.28.0"
   },
@@ -108,7 +108,7 @@
     "@types/bun": "1.4.4",
     "@types/dockerode": "4.0.2",
     "@types/node": "24.19.2",
-    "@vercel/sandbox": "3.9.1",
+    "@vercel/sandbox": "5.1.0",
     "dockerode": "5.0.1",
     "eslint": "10.13.0",
     "globals": "17.13.0",
