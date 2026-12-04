@@ -418,4 +418,71 @@ describe("VercelSandboxProvider", () => {
     await expect(manager.openInteractive(id, { signal: AbortSignal.timeout(150) })).rejects.toThrow(/abort|timed? ?out/i);
     expect(terminal.messages).toHaveLength(1);
   });
+
+  it("hands out an endpoint that a client can connect to on its own, as a browser would", async () => {
+    const { api, manager } = setup();
+    const terminal = (api.terminal = startTerminalServer());
+    const { id } = await manager.create({ spec: { env: { A: "1" } } });
+
+    terminal.healthFailures = 1;
+    const endpoint = await manager.interactiveEndpoint(id, {
+      command: { cmd: "bash", args: ["-l"], env: { B: "2" } },
+      cols: 100,
+      rows: 30,
+    });
+    expect(terminal.healthChecks).toBe(2);
+    expect(endpoint).toEqual({
+      protocol: "vercel-sandbox",
+      url: terminal.url,
+      token: TERMINAL_TOKEN,
+      start: {
+        type: "start",
+        command: "bash",
+        args: ["-l"],
+        env: ["TERM=xterm-256color", "A=1", "B=2"],
+        cwd: "/vercel/sandbox",
+        cols: 100,
+        rows: 30,
+      },
+    });
+    expect(terminal.messages).toHaveLength(0);
+
+    const url = new URL(endpoint.url);
+    url.searchParams.set("token", endpoint.token);
+    const socket = new WebSocket(url);
+    socket.binaryType = "arraybuffer";
+    const frames: [kind: "text" | "binary", data: string][] = [];
+    socket.addEventListener("message", (event: MessageEvent) => {
+      frames.push(typeof event.data === "string" ? ["text", event.data] : ["binary", new TextDecoder().decode(event.data as ArrayBuffer)]);
+    });
+    const closed = new Promise((resolve) => socket.addEventListener("close", resolve));
+    await new Promise((resolve, reject) => {
+      socket.addEventListener("open", resolve);
+      socket.addEventListener("error", reject);
+    });
+    socket.send(JSON.stringify(endpoint.start));
+    socket.send(new TextEncoder().encode("exit\n"));
+    await closed;
+
+    expect(terminal.messages).toEqual([{ ...endpoint.start }]);
+    expect(frames).toEqual([
+      ["text", "welcome\r\n"],
+      ["binary", "$ "],
+      ["text", JSON.stringify({ type: "exit", code: 3 })],
+    ]);
+  });
+
+  it("does not resume a sandbox Vercel stopped when resume is false", async () => {
+    const { api, manager } = setup();
+    const terminal = (api.terminal = startTerminalServer());
+    const { id } = await manager.create({ spec: {} });
+    api.sandboxes.get(id)!.status = "stopped";
+
+    await expect(manager.interactiveEndpoint(id, { resume: false })).rejects.toThrow(
+      `Cannot open a terminal in sandbox "${id}" while it is stopped`,
+    );
+    expect((await manager.get(id)).status).toBe("stopped");
+    expect(api.getCalls.some((call) => call.resume)).toBe(false);
+    expect(terminal.healthChecks).toBe(0);
+  });
 });

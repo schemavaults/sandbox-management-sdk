@@ -1,5 +1,5 @@
 import { ProviderSandboxMissingError, ProviderSandboxStoppedError, SandboxError } from "../errors.js";
-import { createInteractiveSession } from "../interactive.js";
+import { createInteractiveSession, interactiveStartMessage } from "../interactive.js";
 import type {
   MainLogChunk,
   ProviderCreateInput,
@@ -13,6 +13,7 @@ import type {
 import type {
   ExecOptions,
   ExecResult,
+  InteractiveEndpoint,
   InteractiveSession,
   MainProcessInfo,
   NormalizedCommand,
@@ -31,7 +32,8 @@ export type MockOperation =
   | "readFile"
   | "getUrl"
   | "extendTimeout"
-  | "openInteractive";
+  | "openInteractive"
+  | "interactiveEndpoint";
 
 export interface MockCall {
   operation: MockOperation;
@@ -108,7 +110,7 @@ export interface MockSandboxProviderOptions {
    * that cannot enforce one.
    */
   networkPolicies?: readonly Exclude<SandboxNetworkPolicyKind, "allow-all">[];
-  /** Whether the mock implements `openInteractive`. Default `true`. */
+  /** Whether the mock implements `openInteractive` and `interactiveEndpoint`. Default `true`. */
   interactive?: boolean;
 }
 
@@ -128,11 +130,22 @@ export class MockSandboxProvider implements SandboxProvider {
     command: NormalizedCommand,
     options: ProviderInteractiveOptions,
   ) => Promise<InteractiveSession>;
+  /**
+   * Present unless created with `interactive: false`. Returns a
+   * `"vercel-sandbox"` endpoint that nothing listens on: connect with
+   * `openInteractive` to test the terminal itself.
+   */
+  readonly interactiveEndpoint?: (
+    sandbox: ProviderSandbox,
+    command: NormalizedCommand,
+    options: ProviderInteractiveOptions,
+  ) => Promise<InteractiveEndpoint>;
   private readonly sandboxes = new Map<string, MockSandboxState>();
   private execHandler: MockExecHandler;
   private readonly lifecycleDelayMs: number;
   private readonly beforeOperation: MockSandboxProviderOptions["beforeOperation"];
   private nextPid = 100;
+  private nextEndpoint = 1;
 
   constructor(options: MockSandboxProviderOptions = {}) {
     this.name = options.name ?? "mock";
@@ -144,6 +157,8 @@ export class MockSandboxProvider implements SandboxProvider {
     if (options.interactive !== false) {
       this.openInteractive = (sandbox, command, interactiveOptions) =>
         this.openTerminal(sandbox, command, interactiveOptions);
+      this.interactiveEndpoint = (sandbox, command, interactiveOptions) =>
+        this.terminalEndpoint(sandbox, command, interactiveOptions);
     }
   }
 
@@ -331,6 +346,22 @@ export class MockSandboxProvider implements SandboxProvider {
     );
     state.terminals.push(terminal);
     return controller.session;
+  }
+
+  private async terminalEndpoint(
+    sandbox: ProviderSandbox,
+    command: NormalizedCommand,
+    options: ProviderInteractiveOptions,
+  ): Promise<InteractiveEndpoint> {
+    await this.record("interactiveEndpoint", sandbox.id, command);
+    options.signal?.throwIfAborted();
+    this.running(sandbox);
+    return {
+      protocol: "vercel-sandbox",
+      url: `ws://${sandbox.providerRef}.mock.localhost/terminal`,
+      token: `mock-terminal-token-${this.nextEndpoint++}`,
+      start: interactiveStartMessage(sandbox, command, options),
+    };
   }
 
   private async record(operation: MockOperation, sandboxId: string, command?: NormalizedCommand) {

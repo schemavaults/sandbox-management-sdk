@@ -179,6 +179,38 @@ process.exitCode = (await terminal.exited) ?? 1;
 - `output` is a `ReadableStream` of the raw terminal bytes, with stdout and stderr interleaved and escape sequences included, so you can also feed it to a terminal emulator such as xterm.js. `exited` resolves with the exit code, or `null` if the session was closed or the connection dropped.
 - `close()`, aborting `signal` and cancelling `output` all end the session. Stopping the sandbox ends its sessions too.
 - Providers implement terminals optionally. Vercel does; Docker does not yet. `supportsInteractive(record.provider)` tells you in advance; otherwise `openInteractive` throws `SandboxUnsupportedError`, without waking the sandbox.
+- Pass `resume: false` to get a `SandboxStateError` for a stopped sandbox instead of waking it. It defaults to the manager's `autoResume`, and `resume: true` wakes the sandbox even when `autoResume` is off.
+
+#### Connecting from a browser
+
+`openInteractive` keeps the connection in your process. When that process cannot hold one open, as in a serverless function, `interactiveEndpoint` prepares the terminal the same way and returns how to reach it instead, so a client such as the browser connects on its own:
+
+```ts
+// Server, e.g. a route handler
+const endpoint = await sandboxes.interactiveEndpoint(id, { command: "claude", resume: false });
+return Response.json(endpoint); // { protocol: "vercel-sandbox", url, token, start }
+```
+
+```ts
+// Browser, with an xterm.js `term`
+const { url, token, start } = await (await fetch(`/api/sandboxes/${id}/terminal`, { method: "POST" })).json();
+const socketUrl = new URL(url);
+socketUrl.searchParams.set("token", token);
+const socket = new WebSocket(socketUrl);
+socket.binaryType = "arraybuffer";
+socket.onopen = () => socket.send(JSON.stringify({ ...start, cols: term.cols, rows: term.rows }));
+socket.onmessage = ({ data }) => {
+  if (typeof data !== "string") term.write(new Uint8Array(data));
+  // Text frames are JSON control messages, such as { type: "exit", code: 0 }.
+};
+term.onData((text) => socket.send(new TextEncoder().encode(text)));
+term.onResize(({ cols, rows }) => socket.send(JSON.stringify({ type: "resize", cols, rows })));
+```
+
+- `protocol` says what the terminal server speaks. Vercel's is `"vercel-sandbox"`, the protocol of the Vercel Sandbox CLI's interactive mode: once connected, send `start` as JSON text, terminal input as binary frames and `{ "type": "resize", cols, rows }` as JSON text. Binary frames from the server are terminal output, JSON text frames are control messages (`{ "type": "exit", "code": 0 }` when the command exits), and the socket closes when the session ends.
+- `interactiveEndpoint` resolves once the terminal server is healthy, so the client can connect straight away. Get a new endpoint for each connection.
+- **The endpoint is the terminal.** Whoever holds it can send any `start` message, so `command` does not limit what they can run, and `start.env` carries the sandbox's `spec.env`. Give it only to someone you would give a shell in the sandbox. Your server sees none of the traffic.
+- `supportsInteractiveEndpoint(record.provider)` tells you whether the provider can hand one out; otherwise `interactiveEndpoint` throws `SandboxUnsupportedError`, without waking the sandbox. Vercel can; Docker cannot yet.
 
 ## Providers
 
@@ -200,7 +232,7 @@ new DockerSandboxProvider({
 - Docker has no native timeout. Run `sandboxes.stopExpired()` from a cron job.
 - If a command passed to `exec` with `timeoutMs` or `signal` is abandoned, the process inside the container keeps running.
 - `spec.network: "deny-all"` without `ports` runs the container with `--network none`.
-- `openInteractive` is not supported yet.
+- `openInteractive` and `interactiveEndpoint` are not supported yet.
 
 #### Network allowlists
 
@@ -233,13 +265,13 @@ new VercelSandboxProvider({
 - Sandboxes are created `persistent` and named after the SDK ID. `stop` snapshots the filesystem and `wake` restores it.
 - `timeoutMs` becomes the native sandbox timeout, and `extendTimeout(id, ms)` extends it. The SDK detects when Vercel has stopped a sandbox and resumes it through its own `resume` flow, instead of letting `@vercel/sandbox` resume it silently without relaunching your main process.
 - `spec.network` becomes the sandbox's native network policy. For rules `spec.network` cannot express, such as injecting an API key header into requests to one domain, pass a `@vercel/sandbox` `NetworkPolicy` as `providerOptions.vercel.networkPolicy` instead (`toVercelNetworkPolicy(network)` gives you a starting point). The two cannot be combined.
-- `openInteractive` connects to the sandbox's terminal server over a WebSocket, the way `sandbox connect` in the Vercel CLI does. Unlike the CLI, it does not keep extending the sandbox timeout while the terminal is open, so call `extendTimeout` for long sessions.
+- `openInteractive` connects to the sandbox's terminal server over a WebSocket, the way `sandbox connect` in the Vercel CLI does, and `interactiveEndpoint` returns what that connection needs instead. Unlike the CLI, neither keeps extending the sandbox timeout while the terminal is open, so call `extendTimeout` for long sessions.
 
 ### Writing a provider
 
 Implement `SandboxProvider` (see `src/provider.ts`). For backends that can only "run a command", the exported `shellStartMainProcess`, `shellGetMainProcess` and `shellReadMainLog` implement the main-process and log bookkeeping on top of `exec`.
 
-Interactive terminals are optional: implement `openInteractive` to support them. `createInteractiveSession` builds the session from your transport's `write`, `resize` and `close`. Feed it output with `output(bytes)` and call `end(exitCode)` when the connection closes.
+Interactive terminals are optional: implement `openInteractive` to support them. `createInteractiveSession` builds the session from your transport's `write`, `resize` and `close`. Feed it output with `output(bytes)` and call `end(exitCode)` when the connection closes. Implement `interactiveEndpoint` too if clients can connect to your terminals directly.
 
 If your backend can restrict network access, list what it enforces in `networkPolicies` (`"deny-all"`, `"allowlist"`) and apply `spec.network` in `create`. A provider without `networkPolicies` is only given sandboxes with unrestricted access. `networkPolicyKind` and `normalizeCidr` help with the mapping.
 
@@ -291,7 +323,7 @@ provider.appendMainLog(id, "server listening\n");
 
 The mock executes nothing. It records every call, keeps files in memory, and simulates stop, wake and external stops. It accepts every `spec.network` policy; pass `networkPolicies` to simulate a provider that enforces fewer.
 
-Terminals from `openInteractive` appear in `provider.getState(id).terminals`. Each shows what was typed (`input`) and its size, and lets you play the command's side with `sendOutput(text)`, `exit(code)` and `disconnect(error?)`. Pass `interactive: false` to simulate a provider without terminals.
+Terminals from `openInteractive` appear in `provider.getState(id).terminals`. Each shows what was typed (`input`) and its size, and lets you play the command's side with `sendOutput(text)`, `exit(code)` and `disconnect(error?)`. `interactiveEndpoint` returns a `"vercel-sandbox"` endpoint that nothing listens on, and records the call with its command. Pass `interactive: false` to simulate a provider without terminals or endpoints.
 
 ## Development
 

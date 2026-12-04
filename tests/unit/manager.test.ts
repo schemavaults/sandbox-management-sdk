@@ -470,6 +470,97 @@ describe("SandboxManager interactive terminals", () => {
   });
 });
 
+describe("SandboxManager.interactiveEndpoint", () => {
+  it("returns how to connect to a terminal running the command in the workdir, with the sandbox env", async () => {
+    const { manager, provider } = setup();
+    const { id } = await manager.create({ spec });
+    const endpoint = await manager.interactiveEndpoint(id, { command: { cmd: "claude", args: ["--resume"], cwd: "app", env: { A: "1" } }, rows: 40 });
+
+    expect(endpoint).toEqual({
+      protocol: "vercel-sandbox",
+      url: `ws://mock-${id}.mock.localhost/terminal`,
+      token: "mock-terminal-token-1",
+      start: {
+        type: "start",
+        command: "claude",
+        args: ["--resume"],
+        env: ["TERM=xterm-256color", "NODE_ENV=production", "A=1"],
+        cwd: "/workspace/app",
+        cols: 80,
+        rows: 40,
+      },
+    });
+    expect(provider.callsFor(id, "interactiveEndpoint")).toEqual([
+      { operation: "interactiveEndpoint", sandboxId: id, command: { cmd: "claude", args: ["--resume"], cwd: "/workspace/app", env: { A: "1" } } },
+    ]);
+    expect(provider.getState(id)!.terminals).toHaveLength(0);
+
+    const shell = await manager.interactiveEndpoint(id);
+    expect(shell.token).toBe("mock-terminal-token-2");
+    expect(shell.start).toMatchObject({ command: "sh", cwd: "/workspace", cols: 80, rows: 24 });
+    expect(shell.start.args[1]).toContain('exec "$shell" -i');
+  });
+
+  it("resumes a stopped sandbox unless resume is false, for endpoints and terminals alike", async () => {
+    const { manager, provider } = setup();
+    const { id } = await manager.create({ spec });
+    await manager.stop(id);
+
+    await expect(manager.interactiveEndpoint(id, { resume: false })).rejects.toBeInstanceOf(SandboxStateError);
+    await expect(manager.interactiveEndpoint(id, { resume: false })).rejects.toThrow(
+      `Cannot open a terminal in sandbox "${id}" while it is stopped`,
+    );
+    await expect(manager.openInteractive(id, { resume: false })).rejects.toBeInstanceOf(SandboxStateError);
+    expect(provider.callsFor(id, "wake")).toHaveLength(0);
+    expect(provider.callsFor(id, "interactiveEndpoint")).toHaveLength(0);
+
+    await manager.interactiveEndpoint(id);
+    expect((await manager.get(id)).status).toBe("running");
+    expect(provider.callsFor(id, "wake")).toHaveLength(1);
+  });
+
+  it("resumes when resume is true, even if the manager does not auto-resume", async () => {
+    const { manager, provider } = setup({}, { autoResume: false });
+    const { id } = await manager.create({ spec });
+    await manager.stop(id);
+
+    await expect(manager.interactiveEndpoint(id)).rejects.toBeInstanceOf(SandboxStateError);
+    await manager.interactiveEndpoint(id, { resume: true });
+    expect((await manager.get(id)).status).toBe("running");
+    expect(provider.callsFor(id, "wake")).toHaveLength(1);
+  });
+
+  it("records a sandbox the provider stopped, and does not resume it when resume is false", async () => {
+    const { manager, provider } = setup();
+    const { id } = await manager.create({ spec });
+    provider.simulateExternalStop(id);
+
+    await expect(manager.interactiveEndpoint(id, { resume: false })).rejects.toBeInstanceOf(SandboxStateError);
+    expect((await manager.get(id)).status).toBe("stopped");
+    expect(provider.callsFor(id, "wake")).toHaveLength(0);
+  });
+
+  it("rejects an aborted signal", async () => {
+    const { manager, provider } = setup();
+    const { id } = await manager.create({ spec });
+    await expect(manager.interactiveEndpoint(id, { signal: AbortSignal.abort() })).rejects.toThrow();
+    expect(provider.callsFor(id, "interactiveEndpoint")).toHaveLength(0);
+  });
+
+  it("refuses providers without endpoints, without waking the sandbox", async () => {
+    const { manager, provider } = setup({ interactive: false });
+    const { id } = await manager.create({ spec });
+    await manager.stop(id);
+    expect(manager.supportsInteractiveEndpoint("mock")).toBe(false);
+    await expect(manager.interactiveEndpoint(id)).rejects.toBeInstanceOf(SandboxUnsupportedError);
+    await expect(manager.interactiveEndpoint(id)).rejects.toThrow(
+      'The "mock" provider does not support interactive terminal endpoints',
+    );
+    expect(provider.callsFor(id, "wake")).toHaveLength(0);
+    expect(setup().manager.supportsInteractiveEndpoint("mock")).toBe(true);
+  });
+});
+
 describe("SandboxManager timeouts and reconciliation", () => {
   it("sets expiresAt from timeoutMs, extends it, and stops expired sandboxes", async () => {
     let now = new Date("2026-01-01T00:00:00Z");

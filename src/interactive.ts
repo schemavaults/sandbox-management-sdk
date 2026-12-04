@@ -1,4 +1,5 @@
-import type { ArgvCommand, InteractiveSession } from "./types.js";
+import type { ProviderInteractiveOptions, ProviderSandbox } from "./provider.js";
+import type { ArgvCommand, InteractiveSession, InteractiveStartMessage, NormalizedCommand } from "./types.js";
 
 /** How a provider talks to an open terminal. See `createInteractiveSession`. */
 export interface InteractiveTransport {
@@ -93,6 +94,24 @@ export function createInteractiveSession(
       if (readable && data.length > 0) stream?.enqueue(data);
     },
     end,
+  };
+}
+
+/** The `start` message of a `"vercel-sandbox"` endpoint, for `command` in `sandbox`. */
+export function interactiveStartMessage(
+  sandbox: ProviderSandbox,
+  command: NormalizedCommand,
+  options: Pick<ProviderInteractiveOptions, "cols" | "rows">,
+): InteractiveStartMessage {
+  const env = { TERM: "xterm-256color", ...sandbox.spec.env, ...command.env };
+  return {
+    type: "start",
+    command: command.cmd,
+    args: command.args,
+    env: Object.entries(env).map(([key, value]) => `${key}=${value}`),
+    cwd: command.cwd,
+    cols: options.cols,
+    rows: options.rows,
   };
 }
 

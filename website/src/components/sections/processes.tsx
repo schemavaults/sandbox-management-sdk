@@ -38,7 +38,9 @@ export function Processes(): ReactElement {
             <InlineCode>openInteractive</InlineCode> opens a terminal (PTY) in the sandbox&apos;s workdir, with its{" "}
             <InlineCode>env</InlineCode>, and auto-resumes a stopped sandbox. <InlineCode>output</InlineCode> is a stream
             of raw terminal bytes, ready for your own terminal or xterm.js. Providers support it optionally: Vercel does,
-            Docker does not yet, and <InlineCode>supportsInteractive(provider)</InlineCode> tells you which.
+            Docker does not yet, and <InlineCode>supportsInteractive(provider)</InlineCode> tells you which. When your
+            server cannot hold the connection, <InlineCode>interactiveEndpoint</InlineCode> returns the terminal&apos;s
+            URL, token and start message instead, for the browser to connect to directly.
           </p>
           <Code code={terminalSnippet} title="terminal.ts" className="mt-5" />
         </div>
