@@ -1,8 +1,10 @@
 import { ProviderSandboxMissingError, ProviderSandboxStoppedError, SandboxError } from "../errors.js";
+import { createInteractiveSession } from "../interactive.js";
 import type {
   MainLogChunk,
   ProviderCreateInput,
   ProviderCreateResult,
+  ProviderInteractiveOptions,
   ProviderSandbox,
   ProviderSandboxStatus,
   ResolvedSandboxFile,
@@ -11,6 +13,7 @@ import type {
 import type {
   ExecOptions,
   ExecResult,
+  InteractiveSession,
   MainProcessInfo,
   NormalizedCommand,
   SandboxNetworkPolicyKind,
@@ -27,7 +30,8 @@ export type MockOperation =
   | "writeFiles"
   | "readFile"
   | "getUrl"
-  | "extendTimeout";
+  | "extendTimeout"
+  | "openInteractive";
 
 export interface MockCall {
   operation: MockOperation;
@@ -54,6 +58,25 @@ export interface MockMainProcess {
   exitCode: number | null;
 }
 
+/** A terminal opened with `openInteractive`. Drive it from the test to play the command's side. */
+export interface MockTerminal {
+  command: NormalizedCommand;
+  /** `spec.env` merged with the command's env. */
+  env: Record<string, string>;
+  cols: number;
+  rows: number;
+  /** Everything written to the session so far, decoded as UTF-8. */
+  input: string;
+  /** Whether the session is still open. */
+  readonly open: boolean;
+  /** Send terminal output to the session. */
+  sendOutput(data: string | Uint8Array): void;
+  /** End the session as if the command exited with `exitCode`. */
+  exit(exitCode: number): void;
+  /** End the session as if the connection dropped; with `error`, its `output` errors. */
+  disconnect(error?: unknown): void;
+}
+
 export interface MockSandboxState {
   sandboxId: string;
   providerRef: string;
@@ -65,6 +88,8 @@ export interface MockSandboxState {
   /** Main process output, appended across restarts like a real log file. */
   log: Uint8Array;
   timeoutExtensionsMs: number[];
+  /** Terminals opened with `openInteractive`, oldest first. Stopping the sandbox disconnects them. */
+  terminals: MockTerminal[];
 }
 
 export interface MockSandboxProviderOptions {
@@ -83,6 +108,8 @@ export interface MockSandboxProviderOptions {
    * that cannot enforce one.
    */
   networkPolicies?: readonly Exclude<SandboxNetworkPolicyKind, "allow-all">[];
+  /** Whether the mock implements `openInteractive`. Default `true`. */
+  interactive?: boolean;
 }
 
 /**
@@ -95,6 +122,12 @@ export class MockSandboxProvider implements SandboxProvider {
   readonly defaultWorkdir: string;
   readonly networkPolicies: readonly Exclude<SandboxNetworkPolicyKind, "allow-all">[];
   readonly calls: MockCall[] = [];
+  /** Present unless created with `interactive: false`. */
+  readonly openInteractive?: (
+    sandbox: ProviderSandbox,
+    command: NormalizedCommand,
+    options: ProviderInteractiveOptions,
+  ) => Promise<InteractiveSession>;
   private readonly sandboxes = new Map<string, MockSandboxState>();
   private execHandler: MockExecHandler;
   private readonly lifecycleDelayMs: number;
@@ -108,6 +141,10 @@ export class MockSandboxProvider implements SandboxProvider {
     this.lifecycleDelayMs = options.lifecycleDelayMs ?? 0;
     this.beforeOperation = options.beforeOperation;
     this.networkPolicies = options.networkPolicies ?? ["deny-all", "allowlist"];
+    if (options.interactive !== false) {
+      this.openInteractive = (sandbox, command, interactiveOptions) =>
+        this.openTerminal(sandbox, command, interactiveOptions);
+    }
   }
 
   setExecHandler(handler: MockExecHandler): void {
@@ -128,14 +165,14 @@ export class MockSandboxProvider implements SandboxProvider {
 
   /** Simulate the provider stopping a sandbox on its own, e.g. a provider-side timeout. */
   simulateExternalStop(sandboxId: string): void {
-    const state = this.mustGetState(sandboxId);
-    state.running = false;
-    if (state.mainProcess) state.mainProcess.running = false;
+    halt(this.mustGetState(sandboxId));
   }
 
   /** Simulate the sandbox being deleted outside the SDK. */
   simulateExternalDelete(sandboxId: string): void {
-    this.sandboxes.delete(this.mustGetState(sandboxId).providerRef);
+    const state = this.mustGetState(sandboxId);
+    halt(state);
+    this.sandboxes.delete(state.providerRef);
   }
 
   /** Append output to the main process log. */
@@ -170,6 +207,7 @@ export class MockSandboxProvider implements SandboxProvider {
       mainProcess: null,
       log: new Uint8Array(),
       timeoutExtensionsMs: [],
+      terminals: [],
     });
     return { providerRef };
   }
@@ -183,14 +221,14 @@ export class MockSandboxProvider implements SandboxProvider {
   async stop(sandbox: ProviderSandbox): Promise<void> {
     await this.record("stop", sandbox.id);
     await this.delay();
-    const state = this.lookup(sandbox);
-    state.running = false;
-    if (state.mainProcess) state.mainProcess.running = false;
+    halt(this.lookup(sandbox));
   }
 
   async destroy(sandbox: ProviderSandbox): Promise<void> {
     await this.record("destroy", sandbox.id);
     await this.delay();
+    const state = this.sandboxes.get(sandbox.providerRef);
+    if (state) halt(state);
     this.sandboxes.delete(sandbox.providerRef);
   }
 
@@ -255,6 +293,46 @@ export class MockSandboxProvider implements SandboxProvider {
     this.running(sandbox).timeoutExtensionsMs.push(durationMs);
   }
 
+  private async openTerminal(
+    sandbox: ProviderSandbox,
+    command: NormalizedCommand,
+    options: ProviderInteractiveOptions,
+  ): Promise<InteractiveSession> {
+    await this.record("openInteractive", sandbox.id, command);
+    options.signal?.throwIfAborted();
+    const state = this.running(sandbox);
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const terminal: MockTerminal = {
+      command,
+      env: { ...state.spec.env, ...command.env },
+      cols: options.cols,
+      rows: options.rows,
+      input: "",
+      get open() {
+        return !controller.ended;
+      },
+      sendOutput: (data) => controller.output(typeof data === "string" ? encoder.encode(data) : data.slice()),
+      exit: (exitCode) => controller.end(exitCode),
+      disconnect: (error) => controller.end(null, error),
+    };
+    const controller = createInteractiveSession(
+      {
+        write(data) {
+          terminal.input += decoder.decode(data, { stream: true });
+        },
+        resize(cols, rows) {
+          terminal.cols = cols;
+          terminal.rows = rows;
+        },
+        close() {},
+      },
+      options.signal,
+    );
+    state.terminals.push(terminal);
+    return controller.session;
+  }
+
   private async record(operation: MockOperation, sandboxId: string, command?: NormalizedCommand) {
     this.calls.push({ operation, sandboxId, ...(command && { command }) });
     await this.beforeOperation?.(operation, sandboxId);
@@ -281,4 +359,11 @@ export class MockSandboxProvider implements SandboxProvider {
     if (!state) throw new SandboxError(`Mock sandbox "${sandboxId}" does not exist`);
     return state;
   }
+}
+
+/** The sandbox stopped: so did its processes, and its terminals disconnected. */
+function halt(state: MockSandboxState): void {
+  state.running = false;
+  if (state.mainProcess) state.mainProcess.running = false;
+  for (const terminal of state.terminals) terminal.disconnect();
 }

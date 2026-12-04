@@ -7,5 +7,6 @@ export type {
   MockOperation,
   MockSandboxProviderOptions,
   MockSandboxState,
+  MockTerminal,
 } from "./mock-provider.js";
 export { InMemorySandboxStore } from "../in-memory-store.js";

@@ -43,6 +43,9 @@ const PROVIDERS: ProviderTab[] = [
         <InlineCode>signal</InlineCode> is abandoned, the process inside the container keeps running.
       </>,
       <>
+        <InlineCode>openInteractive</InlineCode> is not supported yet.
+      </>,
+      <>
         A <InlineCode>network</InlineCode> allowlist puts the sandbox on an internal network with no route out. Its
         only way out is an egress proxy container, <InlineCode>{"sandbox-<id>-egress"}</InlineCode>, which enforces
         the allowlist for HTTP and HTTPS (via <InlineCode>HTTP(S)_PROXY</InlineCode>) and publishes the
@@ -78,6 +81,11 @@ const PROVIDERS: ProviderTab[] = [
         injecting an API key header, pass a <InlineCode>@vercel/sandbox</InlineCode> policy as{" "}
         <InlineCode>providerOptions.vercel.networkPolicy</InlineCode> instead.
       </>,
+      <>
+        <InlineCode>openInteractive</InlineCode> connects to the sandbox&apos;s terminal server like{" "}
+        <InlineCode>sandbox connect</InlineCode> in the Vercel CLI. It does not extend the timeout while the terminal is
+        open, so call <InlineCode>extendTimeout</InlineCode> for long sessions.
+      </>,
     ],
   },
   {
@@ -99,6 +107,10 @@ const PROVIDERS: ProviderTab[] = [
       <>
         The manager handles the lifecycle, auto-resume and concurrency for you; the provider only maps operations
         onto the backend.
+      </>,
+      <>
+        Interactive terminals are optional: implement <InlineCode>openInteractive</InlineCode>, and build the session
+        from your transport with <InlineCode>createInteractiveSession</InlineCode>.
       </>,
       <>
         List the <InlineCode>network</InlineCode> policies your backend enforces in{" "}

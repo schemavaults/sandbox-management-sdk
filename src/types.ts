@@ -198,3 +198,38 @@ export interface MainProcessInfo {
   /** Exit code once the process has exited, otherwise `null`. */
   exitCode: number | null;
 }
+
+export interface InteractiveOptions {
+  /**
+   * Command to run in the terminal. Defaults to an interactive shell: `$SHELL`,
+   * else the user's login shell from `/etc/passwd`, else `sh`.
+   */
+  command?: CommandInput;
+  /** Terminal width in columns. Default 80. */
+  cols?: number;
+  /** Terminal height in rows. Default 24. */
+  rows?: number;
+  /** Aborting cancels opening the session, or closes it once open. */
+  signal?: AbortSignal;
+}
+
+/**
+ * An interactive terminal (PTY) in a sandbox, from `SandboxManager.openInteractive`.
+ * The command sees a terminal, so stdout and stderr arrive interleaved on
+ * `output`, with whatever escape sequences the command writes.
+ */
+export interface InteractiveSession {
+  /** Terminal output. Closes when the session ends, and errors if the connection fails. */
+  readonly output: ReadableStream<Uint8Array>;
+  /**
+   * Resolves when the session ends, with the command's exit code, or `null`
+   * if there is none: the session was closed, or the connection dropped.
+   */
+  readonly exited: Promise<number | null>;
+  /** Send input, such as keystrokes from a raw-mode stdin. Ignored once the session has ended. */
+  write(data: string | Uint8Array): void;
+  /** Tell the command the terminal's new size. */
+  resize(cols: number, rows: number): void;
+  /** End the session and disconnect from the terminal. No-op once it has ended. */
+  close(): void;
+}

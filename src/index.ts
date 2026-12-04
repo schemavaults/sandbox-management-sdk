@@ -7,6 +7,7 @@ export type {
   MainLogChunk,
   ProviderCreateInput,
   ProviderCreateResult,
+  ProviderInteractiveOptions,
   ProviderSandbox,
   ProviderSandboxStatus,
   ResolvedSandboxFile,
@@ -21,6 +22,7 @@ export {
   SandboxError,
   SandboxNotFoundError,
   SandboxStateError,
+  SandboxUnsupportedError,
 } from "./errors.js";
 export {
   gitCloneCommand,
@@ -37,6 +39,8 @@ export {
   shellReadMainLog,
   shellStartMainProcess,
 } from "./shell-main-process.js";
+export { createInteractiveSession } from "./interactive.js";
+export type { InteractiveSessionController, InteractiveTransport } from "./interactive.js";
 export { assertNetworkPolicySupported, networkPolicyKind, normalizeCidr } from "./network.js";
 export { SANDBOX_STATUSES, TRANSITIONAL_STATUSES } from "./types.js";
 export type {
@@ -45,6 +49,8 @@ export type {
   ExecOptions,
   ExecResult,
   GitSource,
+  InteractiveOptions,
+  InteractiveSession,
   MainProcessInfo,
   NormalizedCommand,
   SandboxFile,

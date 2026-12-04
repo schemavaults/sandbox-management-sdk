@@ -1,19 +1,29 @@
 import type { Writable } from "node:stream";
 import { posix } from "node:path";
 import { ProviderSandboxMissingError, ProviderSandboxStoppedError, SandboxError } from "../errors.js";
+import { createInteractiveSession } from "../interactive.js";
 import { outputCollector } from "../internal/output.js";
+import { sleep } from "../internal/sleep.js";
 import { normalizeCidr } from "../network.js";
 import type {
   MainLogChunk,
   ProviderCreateInput,
   ProviderCreateResult,
+  ProviderInteractiveOptions,
   ProviderSandbox,
   ProviderSandboxStatus,
   ResolvedSandboxFile,
   SandboxProvider,
 } from "../provider.js";
 import { shellGetMainProcess, shellReadMainLog, shellStartMainProcess } from "../shell-main-process.js";
-import type { ExecOptions, ExecResult, MainProcessInfo, NormalizedCommand, SandboxNetworkPolicy } from "../types.js";
+import type {
+  ExecOptions,
+  ExecResult,
+  InteractiveSession,
+  MainProcessInfo,
+  NormalizedCommand,
+  SandboxNetworkPolicy,
+} from "../types.js";
 
 /** Per-sandbox options, set as `spec.providerOptions.vercel`. */
 export interface VercelSandboxOptions {
@@ -66,6 +76,8 @@ export interface VercelSandboxInstance {
   stop(): Promise<unknown>;
   delete(): Promise<unknown>;
   extendTimeout(durationMs: number): Promise<void>;
+  /** Starts a terminal server in the sandbox; returns its WebSocket URL and an access token. */
+  openInteractive(opts?: { signal?: AbortSignal }): Promise<{ url: string; token: string }>;
 }
 
 /** The subset of the `@vercel/sandbox` `Sandbox` class this provider uses. */
@@ -224,6 +236,75 @@ export class VercelSandboxProvider implements SandboxProvider {
     await instance.extendTimeout(durationMs);
   }
 
+  /**
+   * Speaks the protocol of the Vercel Sandbox CLI's `--interactive` mode: a
+   * `start` message, then binary frames of terminal input and output, with
+   * JSON `resize` and `exit` messages.
+   */
+  async openInteractive(
+    sandbox: ProviderSandbox,
+    command: NormalizedCommand,
+    options: ProviderInteractiveOptions,
+  ): Promise<InteractiveSession> {
+    const { signal } = options;
+    const instance = await this.connectRunning(sandbox);
+    const { url, token } = await instance.openInteractive({ signal });
+    await waitForTerminalServer(url, signal);
+
+    const socketUrl = new URL(url);
+    socketUrl.searchParams.set("token", token);
+    const socket = await openWebSocket(socketUrl, signal);
+
+    let exitCode: number | null = null;
+    const controller = createInteractiveSession(
+      {
+        write: (data) => socket.send(data),
+        resize: (cols, rows) => socket.send(JSON.stringify({ type: "resize", cols, rows })),
+        close: () => {
+          socket.close();
+          controller.end(exitCode);
+        },
+      },
+      signal,
+    );
+    const encoder = new TextEncoder();
+    socket.addEventListener("message", (event: MessageEvent) => {
+      if (typeof event.data !== "string") {
+        controller.output(new Uint8Array(event.data as ArrayBuffer));
+        return;
+      }
+      let message: { type?: unknown; code?: unknown };
+      try {
+        message = JSON.parse(event.data) as typeof message;
+      } catch {
+        controller.output(encoder.encode(event.data));
+        return;
+      }
+      if (message?.type === "exit") exitCode = typeof message.code === "number" ? message.code : null;
+    });
+    socket.addEventListener("error", () => {
+      controller.end(exitCode, new SandboxError(`Lost the connection to the terminal in sandbox "${sandbox.providerRef}"`));
+    });
+    socket.addEventListener("close", () => controller.end(exitCode));
+
+    // Already ended if `signal` aborted as the socket opened.
+    if (!controller.ended) {
+      const env = { TERM: "xterm-256color", ...sandbox.spec.env, ...command.env };
+      socket.send(
+        JSON.stringify({
+          type: "start",
+          command: command.cmd,
+          args: command.args,
+          env: Object.entries(env).map(([key, value]) => `${key}=${value}`),
+          cwd: command.cwd,
+          cols: options.cols,
+          rows: options.rows,
+        }),
+      );
+    }
+    return controller.session;
+  }
+
   private async run(instance: VercelSandboxInstance, command: NormalizedCommand, options: ExecOptions = {}) {
     const stdout = outputCollector(options.onStdout);
     const stderr = outputCollector(options.onStderr);
@@ -287,6 +368,53 @@ export function toVercelNetworkPolicy(policy: SandboxNetworkPolicy): VercelNetwo
       ...(denyCidrs.length > 0 && { deny: denyCidrs }),
     },
   };
+}
+
+/** The terminal server can take a moment to come up; the Vercel CLI polls its health endpoint first, too. */
+async function waitForTerminalServer(url: string, signal: AbortSignal | undefined): Promise<void> {
+  const health = new URL(url);
+  health.protocol = health.protocol === "ws:" ? "http:" : "https:";
+  health.pathname = "/health";
+  health.search = "";
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= 5; attempt++) {
+    if (attempt > 0) await sleep(100 * 2 ** (attempt - 1), signal);
+    signal?.throwIfAborted();
+    try {
+      const response = await fetch(health, { signal });
+      await response.body?.cancel();
+      if (response.ok) return;
+      lastError = new Error(`HTTP ${response.status}`);
+    } catch (error) {
+      signal?.throwIfAborted();
+      lastError = error;
+    }
+  }
+  throw new SandboxError(`The terminal server at ${health.host} did not become healthy`, { cause: lastError });
+}
+
+function openWebSocket(url: URL, signal: AbortSignal | undefined): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const socket = new WebSocket(url);
+    socket.binaryType = "arraybuffer";
+    const settle = (error?: unknown) => {
+      socket.removeEventListener("open", onOpen);
+      socket.removeEventListener("error", onError);
+      signal?.removeEventListener("abort", onAbort);
+      if (error === undefined) resolve(socket);
+      else reject(error);
+    };
+    const onOpen = () => settle();
+    const onError = () => settle(new SandboxError(`Failed to connect to the terminal at ${url.host}`));
+    const onAbort = () => {
+      socket.close();
+      settle(signal?.reason);
+    };
+    socket.addEventListener("open", onOpen);
+    socket.addEventListener("error", onError);
+    signal?.addEventListener("abort", onAbort);
+  });
 }
 
 function isNotFound(error: unknown): boolean {

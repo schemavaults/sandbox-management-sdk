@@ -89,6 +89,20 @@ export const filesSnippet = `await sandboxes.writeFiles(id, [
 // null if the file is missing
 await sandboxes.readTextFile(id, "out/result.json");`;
 
+export const terminalSnippet = `const terminal = await sandboxes.openInteractive(id, {
+  cols: process.stdout.columns,
+  rows: process.stdout.rows,
+}); // runs the user's shell, or pass { command: "htop" }
+
+process.stdin.setRawMode(true);
+process.stdin.on("data", (data) => terminal.write(data));
+process.stdout.on("resize", () => terminal.resize(process.stdout.columns, process.stdout.rows));
+
+for await (const chunk of terminal.output) process.stdout.write(chunk);
+process.stdin.setRawMode(false);
+process.stdin.pause();
+process.exitCode = (await terminal.exited) ?? 1;`;
+
 export const networkSnippet = `await sandboxes.create({
   spec: {
     git: { url: "https://github.com/acme/agent.git" },

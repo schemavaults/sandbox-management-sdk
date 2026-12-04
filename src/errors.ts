@@ -40,6 +40,16 @@ export class SandboxBusyError extends SandboxError {
   }
 }
 
+/** The sandbox's provider does not implement an optional operation, such as `openInteractive`. */
+export class SandboxUnsupportedError extends SandboxError {
+  constructor(
+    readonly providerName: string,
+    readonly operation: string,
+  ) {
+    super(`The "${providerName}" provider does not support ${operation}`);
+  }
+}
+
 /** A lifecycle command (git clone or a setup step) exited non-zero. */
 export class SandboxCommandError extends SandboxError {
   constructor(
