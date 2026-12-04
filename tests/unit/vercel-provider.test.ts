@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
+import type { Server } from "bun";
 import type { NetworkPolicy } from "@vercel/sandbox";
 import { ProviderSandboxStoppedError, SandboxManager } from "../../src/index.js";
 import type { SandboxNetworkPolicy } from "../../src/index.js";
@@ -56,6 +57,14 @@ class FakeVercelSandbox implements VercelSandboxInstance {
   async extendTimeout(durationMs: number) {
     this.extensions.push(durationMs);
   }
+
+  async openInteractive() {
+    if (this.status !== "running") throw new Error("fake: terminal on a stopped sandbox");
+    if (!this.terminal) throw new Error("fake: no terminal server");
+    return { url: this.terminal.url, token: TERMINAL_TOKEN };
+  }
+
+  terminal: TerminalServer | undefined;
 }
 
 class FakeVercelApi implements VercelSandboxApi {
@@ -64,8 +73,11 @@ class FakeVercelApi implements VercelSandboxApi {
   /** Answers non-detached commands; the default (exit 0) also satisfies the main-process PID-file poll. */
   handler: CommandHandler = () => ({});
 
+  terminal: TerminalServer | undefined;
+
   async create(params: Record<string, unknown>) {
     const sandbox = new FakeVercelSandbox(String(params.name), params, (p) => this.handler(p));
+    sandbox.terminal = this.terminal;
     this.sandboxes.set(sandbox.name, sandbox);
     return sandbox;
   }
@@ -82,6 +94,85 @@ class FakeVercelApi implements VercelSandboxApi {
 }
 
 const credentials = { token: "tok", teamId: "team", projectId: "proj" };
+const TERMINAL_TOKEN = "pty-token";
+
+/**
+ * A local stand-in for Vercel's terminal server, speaking the protocol of the
+ * Vercel Sandbox CLI: it greets with a non-JSON text frame and a binary
+ * prompt, echoes binary input, and answers `exit\n` with an exit message.
+ */
+interface TerminalServer {
+  url: string;
+  /** JSON control messages received, in order. */
+  messages: Record<string, unknown>[];
+  /** Health checks to fail before reporting healthy. */
+  healthFailures: number;
+  healthChecks: number;
+  /** Resolves when the client disconnects. */
+  disconnected: Promise<void>;
+  server: Server<unknown>;
+}
+
+const terminalServers: TerminalServer[] = [];
+afterEach(() => {
+  for (const terminal of terminalServers.splice(0)) terminal.server.stop(true);
+});
+
+function startTerminalServer(): TerminalServer {
+  let onDisconnect = () => {};
+  const terminal = {
+    messages: [],
+    healthFailures: 0,
+    healthChecks: 0,
+    disconnected: new Promise<void>((resolve) => (onDisconnect = resolve)),
+  } as unknown as TerminalServer;
+  terminal.server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request, server) {
+      const url = new URL(request.url);
+      if (url.pathname === "/health") {
+        terminal.healthChecks++;
+        return new Response(null, { status: terminal.healthChecks <= terminal.healthFailures ? 503 : 200 });
+      }
+      if (url.searchParams.get("token") !== TERMINAL_TOKEN) return new Response("forbidden", { status: 403 });
+      return server.upgrade(request, { data: undefined }) ? undefined : new Response("upgrade failed", { status: 400 });
+    },
+    websocket: {
+      message(socket, message) {
+        if (typeof message === "string") {
+          const parsed = JSON.parse(message) as Record<string, unknown>;
+          terminal.messages.push(parsed);
+          if (parsed.type === "start") {
+            socket.send("welcome\r\n");
+            socket.send(new TextEncoder().encode("$ "));
+          }
+        } else if (new TextDecoder().decode(message) === "exit\n") {
+          socket.send(JSON.stringify({ type: "exit", code: 3 }));
+          socket.close();
+        } else {
+          socket.send(message);
+        }
+      },
+      close: () => onDisconnect(),
+    },
+  });
+  terminal.url = `ws://127.0.0.1:${terminal.server.port}/v1/terminal`;
+  terminalServers.push(terminal);
+  return terminal;
+}
+
+/** Reads `output` until the text read so far includes `expected`. */
+async function readUntil(reader: { read(): Promise<{ done: boolean; value?: Uint8Array }> }, expected: string): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+  while (!text.includes(expected)) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error(`output ended before ${JSON.stringify(expected)}; got ${JSON.stringify(text)}`);
+    text += decoder.decode(value, { stream: true });
+  }
+  return text;
+}
 
 function setup() {
   const api = new FakeVercelApi();
@@ -262,5 +353,69 @@ describe("VercelSandboxProvider", () => {
     await expect(
       manager.create({ spec: { network: "deny-all", providerOptions: { vercel: { networkPolicy: native } } } }),
     ).rejects.toThrow("Set spec.network or spec.providerOptions.vercel.networkPolicy, not both");
+  });
+
+  it("opens an interactive terminal over the Vercel CLI's WebSocket protocol", async () => {
+    const { api, manager } = setup();
+    const terminal = (api.terminal = startTerminalServer());
+    const { id } = await manager.create({ spec: { env: { A: "1" } } });
+
+    const session = await manager.openInteractive(id, {
+      command: { cmd: "bash", args: ["-l"], cwd: "app", env: { B: "2" } },
+      cols: 100,
+      rows: 30,
+    });
+    const reader = session.output.getReader();
+    expect(await readUntil(reader, "$ ")).toBe("welcome\r\n$ ");
+    expect(terminal.healthChecks).toBe(1);
+    expect(terminal.messages).toEqual([
+      {
+        type: "start",
+        command: "bash",
+        args: ["-l"],
+        env: ["TERM=xterm-256color", "A=1", "B=2"],
+        cwd: "/vercel/sandbox/app",
+        cols: 100,
+        rows: 30,
+      },
+    ]);
+
+    session.write("ls\n");
+    expect(await readUntil(reader, "ls\n")).toBe("ls\n");
+    session.resize(120, 40);
+    session.write(new TextEncoder().encode("exit\n"));
+    expect(await session.exited).toBe(3);
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    expect(terminal.messages.at(-1)).toEqual({ type: "resize", cols: 120, rows: 40 });
+  });
+
+  it("starts the user's shell by default, and disconnects on close", async () => {
+    const { api, manager } = setup();
+    const terminal = (api.terminal = startTerminalServer());
+    const { id } = await manager.create({ spec: {} });
+
+    const session = await manager.openInteractive(id);
+    await readUntil(session.output.getReader(), "$ ");
+    expect(terminal.messages[0]).toMatchObject({ command: "sh", cwd: "/vercel/sandbox", cols: 80, rows: 24 });
+    expect((terminal.messages[0]?.args as string[])[1]).toContain('exec "$shell" -i');
+
+    session.close();
+    expect(await session.exited).toBeNull();
+    await terminal.disconnected;
+  });
+
+  it("waits for the terminal server to report healthy, and gives up when the signal aborts", async () => {
+    const { api, manager } = setup();
+    const terminal = (api.terminal = startTerminalServer());
+    const { id } = await manager.create({ spec: {} });
+
+    terminal.healthFailures = 2;
+    const session = await manager.openInteractive(id);
+    expect(terminal.healthChecks).toBe(3);
+    session.close();
+
+    terminal.healthFailures = Infinity;
+    await expect(manager.openInteractive(id, { signal: AbortSignal.timeout(150) })).rejects.toThrow(/abort|timed? ?out/i);
+    expect(terminal.messages).toHaveLength(1);
   });
 });

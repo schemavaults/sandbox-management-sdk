@@ -8,7 +8,10 @@ import {
   SandboxError,
   SandboxNotFoundError,
   SandboxStateError,
+  SandboxUnsupportedError,
 } from "./errors.js";
+import { DEFAULT_INTERACTIVE_COMMAND } from "./interactive.js";
+import { sleep } from "./internal/sleep.js";
 import { assertNetworkPolicySupported } from "./network.js";
 import type { MainLogChunk, ProviderSandbox, SandboxProvider } from "./provider.js";
 import type { SandboxListFilter, SandboxRecordPatch, SandboxStore } from "./store.js";
@@ -17,6 +20,8 @@ import type {
   CommandInput,
   ExecOptions,
   ExecResult,
+  InteractiveOptions,
+  InteractiveSession,
   MainProcessInfo,
   NormalizedCommand,
   SandboxFile,
@@ -186,6 +191,35 @@ export class SandboxManager {
     return this.withRunning(id, "exec in", (provider, sandbox) =>
       provider.exec(sandbox, normalizeCommand(command, sandbox.workdir), options),
     );
+  }
+
+  /**
+   * Open an interactive terminal (PTY) running `options.command`, or a shell by
+   * default, in the workdir with the sandbox's env. Auto-resumes like `exec`.
+   * Throws `SandboxUnsupportedError` if the provider has no interactive
+   * terminals; check first with `supportsInteractive`.
+   */
+  async openInteractive(id: string, options: InteractiveOptions = {}): Promise<InteractiveSession> {
+    // Checked before auto-resume, so an unsupported provider's sandbox is not woken for nothing.
+    const { provider: providerName } = await this.get(id);
+    if (!this.supportsInteractive(providerName)) {
+      throw new SandboxUnsupportedError(providerName, "interactive terminals");
+    }
+    options.signal?.throwIfAborted();
+    return this.withRunning(id, "open a terminal in", (provider, sandbox) => {
+      if (!provider.openInteractive) throw new SandboxUnsupportedError(provider.name, "interactive terminals");
+      const command = normalizeCommand(options.command ?? DEFAULT_INTERACTIVE_COMMAND, sandbox.workdir);
+      return provider.openInteractive(sandbox, command, {
+        cols: options.cols ?? 80,
+        rows: options.rows ?? 24,
+        signal: options.signal,
+      });
+    });
+  }
+
+  /** Whether sandboxes on the provider named `providerName` (a record's `provider`) support `openInteractive`. */
+  supportsInteractive(providerName: string): boolean {
+    return this.getProvider(providerName).openInteractive !== undefined;
   }
 
   /**
@@ -537,17 +571,4 @@ export class SandboxManager {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal?.aborted) return resolve();
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", done, { once: true });
-    function done() {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    }
-  });
 }

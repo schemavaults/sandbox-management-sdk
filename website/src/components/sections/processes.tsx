@@ -2,7 +2,7 @@ import type { ReactElement } from "react";
 import { Code } from "@/components/code";
 import { InlineCode } from "@/components/inline-code";
 import { Section } from "@/components/section";
-import { filesSnippet, logsSnippet } from "@/content/snippets";
+import { filesSnippet, logsSnippet, terminalSnippet } from "@/content/snippets";
 
 export function Processes(): ReactElement {
   return (
@@ -10,7 +10,7 @@ export function Processes(): ReactElement {
       id="processes"
       eyebrow="Processes, logs and files"
       title="Talk to the sandbox like a machine"
-      description="Run commands, follow the main process and move files in and out with the same calls on every provider."
+      description="Run commands, follow the main process, open a terminal and move files in and out with the same calls on every provider."
     >
       <div className="grid gap-10 lg:grid-cols-2">
         <div className="min-w-0">
@@ -31,6 +31,16 @@ export function Processes(): ReactElement {
             <InlineCode>null</InlineCode> when the file is missing.
           </p>
           <Code code={filesSnippet} title="files.ts" className="mt-5" />
+        </div>
+        <div className="min-w-0 lg:col-span-2">
+          <h3 className="text-lg font-semibold">Interactive terminals</h3>
+          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+            <InlineCode>openInteractive</InlineCode> opens a terminal (PTY) in the sandbox&apos;s workdir, with its{" "}
+            <InlineCode>env</InlineCode>, and auto-resumes a stopped sandbox. <InlineCode>output</InlineCode> is a stream
+            of raw terminal bytes, ready for your own terminal or xterm.js. Providers support it optionally: Vercel does,
+            Docker does not yet, and <InlineCode>supportsInteractive(provider)</InlineCode> tells you which.
+          </p>
+          <Code code={terminalSnippet} title="terminal.ts" className="mt-5" />
         </div>
       </div>
     </Section>

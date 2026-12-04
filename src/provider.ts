@@ -1,6 +1,7 @@
 import type {
   ExecOptions,
   ExecResult,
+  InteractiveSession,
   MainProcessInfo,
   NormalizedCommand,
   SandboxNetworkPolicyKind,
@@ -38,6 +39,14 @@ export interface ResolvedSandboxFile {
   path: string;
   content: Uint8Array;
   mode: number;
+}
+
+/** Options for `SandboxProvider.openInteractive`, with defaults applied. */
+export interface ProviderInteractiveOptions {
+  cols: number;
+  rows: number;
+  /** Aborting cancels opening the session, or closes it once open. */
+  signal?: AbortSignal;
 }
 
 export interface MainLogChunk {
@@ -92,4 +101,15 @@ export interface SandboxProvider {
   getUrl(sandbox: ProviderSandbox, port: number): Promise<string>;
   /** Extend the provider-side timeout, if the provider enforces one. */
   extendTimeout?(sandbox: ProviderSandbox, durationMs: number): Promise<void>;
+  /**
+   * Run `command` in an interactive terminal (PTY) and connect to it. Its
+   * environment is `spec.env` merged with `command.env`. Optional: the manager
+   * reports a provider without it as unsupported. `createInteractiveSession`
+   * implements the session object on top of a transport.
+   */
+  openInteractive?(
+    sandbox: ProviderSandbox,
+    command: NormalizedCommand,
+    options: ProviderInteractiveOptions,
+  ): Promise<InteractiveSession>;
 }

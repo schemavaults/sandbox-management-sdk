@@ -6,6 +6,7 @@ import {
   SandboxError,
   SandboxManager,
   SandboxStateError,
+  SandboxUnsupportedError,
 } from "../../src/index.js";
 import type { CreateSandboxOptions, SandboxManagerOptions } from "../../src/index.js";
 import { InMemorySandboxStore, MockSandboxProvider } from "../../src/testing/index.js";
@@ -365,6 +366,107 @@ describe("SandboxManager files, URLs and logs", () => {
     const { id } = await manager.create({ spec });
     provider.exitMainProcess(id, 2);
     expect(await manager.getMainProcess(id)).toEqual({ pid: 100, running: false, exitCode: 2 });
+  });
+});
+
+describe("SandboxManager interactive terminals", () => {
+  async function readText(output: ReadableStream<Uint8Array>): Promise<string> {
+    let text = "";
+    for await (const chunk of output) text += new TextDecoder().decode(chunk);
+    return text;
+  }
+
+  it("opens a terminal running the command in the workdir, with the sandbox env", async () => {
+    const { manager, provider } = setup();
+    const { id } = await manager.create({ spec });
+    const session = await manager.openInteractive(id, { command: { cmd: "htop", cwd: "app", env: { A: "1" } }, cols: 120 });
+
+    const [terminal] = provider.getState(id)!.terminals;
+    expect(terminal).toMatchObject({
+      command: { cmd: "htop", args: [], cwd: "/workspace/app", env: { A: "1" } },
+      env: { NODE_ENV: "production", A: "1" },
+      cols: 120,
+      rows: 24,
+      open: true,
+    });
+    expect(provider.callsFor(id, "openInteractive")).toHaveLength(1);
+
+    session.write("q");
+    session.write(new TextEncoder().encode("✓"));
+    session.resize(100, 40);
+    expect(terminal).toMatchObject({ input: "q✓", cols: 100, rows: 40 });
+
+    terminal!.sendOutput("top - 12:00\r\n");
+    terminal!.sendOutput(new TextEncoder().encode("bye"));
+    terminal!.exit(0);
+    expect(await readText(session.output)).toBe("top - 12:00\r\nbye");
+    expect(await session.exited).toBe(0);
+    expect(terminal!.open).toBe(false);
+    session.write("ignored");
+    expect(terminal!.input).toBe("q✓");
+  });
+
+  it("runs the user's shell by default", async () => {
+    const { manager, provider } = setup();
+    const { id } = await manager.create({ spec });
+    await manager.openInteractive(id);
+    const { command } = provider.getState(id)!.terminals[0]!;
+    expect(command.cmd).toBe("sh");
+    expect(command.args[0]).toBe("-c");
+    expect(command.cwd).toBe("/workspace");
+  });
+
+  it("auto-resumes a stopped sandbox, and stopping it ends its terminals", async () => {
+    const { manager, provider } = setup();
+    const { id } = await manager.create({ spec });
+    await manager.stop(id);
+    const session = await manager.openInteractive(id);
+    expect((await manager.get(id)).status).toBe("running");
+    expect(provider.callsFor(id, "wake")).toHaveLength(1);
+
+    await manager.stop(id);
+    expect(await session.exited).toBeNull();
+    expect(provider.getState(id)!.terminals[0]!.open).toBe(false);
+  });
+
+  it("ends the session on close, abort, a cancelled output, or a dropped connection", async () => {
+    const { manager, provider } = setup();
+    const { id } = await manager.create({ spec });
+    const terminals = () => provider.getState(id)!.terminals;
+
+    const closed = await manager.openInteractive(id);
+    closed.close();
+    expect(await closed.exited).toBeNull();
+    expect(await readText(closed.output)).toBe("");
+
+    const controller = new AbortController();
+    const aborted = await manager.openInteractive(id, { signal: controller.signal });
+    controller.abort();
+    expect(await aborted.exited).toBeNull();
+
+    const cancelled = await manager.openInteractive(id);
+    await cancelled.output.cancel();
+    expect(await cancelled.exited).toBeNull();
+
+    const dropped = await manager.openInteractive(id);
+    terminals()[3]!.disconnect(new Error("connection reset"));
+    expect(await dropped.exited).toBeNull();
+    await expect(readText(dropped.output)).rejects.toThrow("connection reset");
+
+    expect(terminals().map((terminal) => terminal.open)).toEqual([false, false, false, false]);
+    await expect(manager.openInteractive(id, { signal: AbortSignal.abort() })).rejects.toThrow();
+    expect(terminals()).toHaveLength(4);
+  });
+
+  it("refuses providers without interactive terminals, without waking the sandbox", async () => {
+    const { manager, provider } = setup({ interactive: false });
+    const { id } = await manager.create({ spec });
+    await manager.stop(id);
+    expect(manager.supportsInteractive("mock")).toBe(false);
+    await expect(manager.openInteractive(id)).rejects.toBeInstanceOf(SandboxUnsupportedError);
+    await expect(manager.openInteractive(id)).rejects.toThrow('The "mock" provider does not support interactive terminals');
+    expect(provider.callsFor(id, "wake")).toHaveLength(0);
+    expect(setup().manager.supportsInteractive("mock")).toBe(true);
   });
 });
 

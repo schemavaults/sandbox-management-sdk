@@ -15,6 +15,11 @@ const POINTS: ReactNode[] = [
     Simulate stop, wake and external stops such as a provider-side timeout with{" "}
     <InlineCode>simulateExternalStop</InlineCode>, and feed the main log with <InlineCode>appendMainLog</InlineCode>.
   </>,
+  <>
+    Play the other side of a terminal from <InlineCode>getState(id).terminals</InlineCode>: read its{" "}
+    <InlineCode>input</InlineCode>, then <InlineCode>sendOutput</InlineCode>, <InlineCode>exit</InlineCode> or{" "}
+    <InlineCode>disconnect</InlineCode>.
+  </>,
 ];
 
 export function Testing(): ReactElement {
