@@ -13,13 +13,14 @@ import {
 import { DEFAULT_INTERACTIVE_COMMAND } from "./interactive.js";
 import { sleep } from "./internal/sleep.js";
 import { assertNetworkPolicySupported } from "./network.js";
-import type { MainLogChunk, ProviderSandbox, SandboxProvider } from "./provider.js";
+import type { MainLogChunk, ProviderInteractiveOptions, ProviderSandbox, SandboxProvider } from "./provider.js";
 import type { SandboxListFilter, SandboxRecordPatch, SandboxStore } from "./store.js";
 import { TRANSITIONAL_STATUSES } from "./types.js";
 import type {
   CommandInput,
   ExecOptions,
   ExecResult,
+  InteractiveEndpoint,
   InteractiveOptions,
   InteractiveSession,
   MainProcessInfo,
@@ -62,6 +63,13 @@ export interface LogsOptions {
   /** Poll interval when following. Default 1000ms. */
   pollIntervalMs?: number;
 }
+
+/** A provider's `openInteractive` or `interactiveEndpoint`. */
+type TerminalMethod<T> = (
+  sandbox: ProviderSandbox,
+  command: NormalizedCommand,
+  options: ProviderInteractiveOptions,
+) => Promise<T>;
 
 const DEFAULT_TRANSITION_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_POLL_INTERVAL_MS = 250;
@@ -195,31 +203,70 @@ export class SandboxManager {
 
   /**
    * Open an interactive terminal (PTY) running `options.command`, or a shell by
-   * default, in the workdir with the sandbox's env. Auto-resumes like `exec`.
-   * Throws `SandboxUnsupportedError` if the provider has no interactive
-   * terminals; check first with `supportsInteractive`.
+   * default, in the workdir with the sandbox's env. Auto-resumes like `exec`,
+   * unless `options.resume` says otherwise. Throws `SandboxUnsupportedError` if
+   * the provider has no interactive terminals; check first with
+   * `supportsInteractive`.
    */
   async openInteractive(id: string, options: InteractiveOptions = {}): Promise<InteractiveSession> {
-    // Checked before auto-resume, so an unsupported provider's sandbox is not woken for nothing.
-    const { provider: providerName } = await this.get(id);
-    if (!this.supportsInteractive(providerName)) {
-      throw new SandboxUnsupportedError(providerName, "interactive terminals");
-    }
-    options.signal?.throwIfAborted();
-    return this.withRunning(id, "open a terminal in", (provider, sandbox) => {
-      if (!provider.openInteractive) throw new SandboxUnsupportedError(provider.name, "interactive terminals");
-      const command = normalizeCommand(options.command ?? DEFAULT_INTERACTIVE_COMMAND, sandbox.workdir);
-      return provider.openInteractive(sandbox, command, {
-        cols: options.cols ?? 80,
-        rows: options.rows ?? 24,
-        signal: options.signal,
-      });
-    });
+    return this.withTerminal(id, options, "interactive terminals", (provider) => provider.openInteractive);
   }
 
   /** Whether sandboxes on the provider named `providerName` (a record's `provider`) support `openInteractive`. */
   supportsInteractive(providerName: string): boolean {
     return this.getProvider(providerName).openInteractive !== undefined;
+  }
+
+  /**
+   * Prepare a terminal as `openInteractive` does, but return how to connect to
+   * it instead of connecting: for a client that connects on its own, such as a
+   * browser whose server cannot hold the connection open. Resolves once the
+   * terminal accepts connections; get a new endpoint for each connection.
+   * Throws `SandboxUnsupportedError` if the provider cannot hand one out; check
+   * first with `supportsInteractiveEndpoint`.
+   *
+   * Give the endpoint only to someone you would give the terminal: it lets
+   * them run any command, whatever `options.command` says, and it carries the
+   * sandbox's `spec.env`.
+   */
+  async interactiveEndpoint(id: string, options: InteractiveOptions = {}): Promise<InteractiveEndpoint> {
+    return this.withTerminal(id, options, "interactive terminal endpoints", (provider) => provider.interactiveEndpoint);
+  }
+
+  /** Whether sandboxes on the provider named `providerName` (a record's `provider`) support `interactiveEndpoint`. */
+  supportsInteractiveEndpoint(providerName: string): boolean {
+    return this.getProvider(providerName).interactiveEndpoint !== undefined;
+  }
+
+  /**
+   * Calls the provider method `method` picks (`openInteractive` or
+   * `interactiveEndpoint`) with the command and options resolved.
+   */
+  private async withTerminal<T>(
+    id: string,
+    options: InteractiveOptions,
+    feature: string,
+    method: (provider: SandboxProvider) => TerminalMethod<T> | undefined,
+  ): Promise<T> {
+    // Checked before resuming, so an unsupported provider's sandbox is not woken for nothing.
+    const { provider: providerName } = await this.get(id);
+    if (!method(this.getProvider(providerName))) throw new SandboxUnsupportedError(providerName, feature);
+    options.signal?.throwIfAborted();
+    return this.withRunning(
+      id,
+      "open a terminal in",
+      (provider, sandbox) => {
+        const open = method(provider);
+        if (!open) throw new SandboxUnsupportedError(provider.name, feature);
+        const command = normalizeCommand(options.command ?? DEFAULT_INTERACTIVE_COMMAND, sandbox.workdir);
+        return open.call(provider, sandbox, command, {
+          cols: options.cols ?? 80,
+          rows: options.rows ?? 24,
+          signal: options.signal,
+        });
+      },
+      options.resume,
+    );
   }
 
   /**
@@ -452,13 +499,17 @@ export class SandboxManager {
     return null;
   }
 
-  /** Runs `fn` against a running sandbox, auto-resuming it if it is (or turns out to be) stopped. */
+  /**
+   * Runs `fn` against a running sandbox, resuming it if it is (or turns out to
+   * be) stopped and `resume` allows. `resume` defaults to `autoResume`.
+   */
   private async withRunning<T>(
     id: string,
     operation: string,
     fn: (provider: SandboxProvider, sandbox: ProviderSandbox) => Promise<T>,
+    resume = this.autoResume,
   ): Promise<T> {
-    let record = await this.ensureRunning(id, operation);
+    let record = await this.ensureRunning(id, operation, resume);
     let provider = this.getProvider(record.provider);
     try {
       return await fn(provider, this.toProviderSandbox(record));
@@ -470,17 +521,17 @@ export class SandboxManager {
       if (!(error instanceof ProviderSandboxStoppedError)) throw error;
       // Stopped behind our back, e.g. by a provider-side timeout.
       await this.store.update(id, record.version, { status: "stopped", expiresAt: null });
-      record = await this.ensureRunning(id, operation);
+      record = await this.ensureRunning(id, operation, resume);
       provider = this.getProvider(record.provider);
       return await fn(provider, this.toProviderSandbox(record));
     }
   }
 
-  private async ensureRunning(id: string, operation: string): Promise<SandboxRecord> {
+  private async ensureRunning(id: string, operation: string, resume: boolean): Promise<SandboxRecord> {
     for (;;) {
       const record = await this.settle(id);
       if (record.status === "running") return record;
-      if (record.status !== "stopped" || !this.autoResume) {
+      if (record.status !== "stopped" || !resume) {
         throw new SandboxStateError(id, record.status, operation);
       }
       const resumed = await this.tryResume(record);

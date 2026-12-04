@@ -1,7 +1,7 @@
 import type { Writable } from "node:stream";
 import { posix } from "node:path";
 import { ProviderSandboxMissingError, ProviderSandboxStoppedError, SandboxError } from "../errors.js";
-import { createInteractiveSession } from "../interactive.js";
+import { createInteractiveSession, interactiveStartMessage } from "../interactive.js";
 import { outputCollector } from "../internal/output.js";
 import { sleep } from "../internal/sleep.js";
 import { normalizeCidr } from "../network.js";
@@ -19,6 +19,7 @@ import { shellGetMainProcess, shellReadMainLog, shellStartMainProcess } from "..
 import type {
   ExecOptions,
   ExecResult,
+  InteractiveEndpoint,
   InteractiveSession,
   MainProcessInfo,
   NormalizedCommand,
@@ -237,9 +238,26 @@ export class VercelSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * Speaks the protocol of the Vercel Sandbox CLI's `--interactive` mode: a
-   * `start` message, then binary frames of terminal input and output, with
-   * JSON `resize` and `exit` messages.
+   * Starts the sandbox's terminal server and waits until it is healthy. The
+   * endpoint speaks the protocol of the Vercel Sandbox CLI's `--interactive`
+   * mode (see `InteractiveEndpoint.protocol`), as `openInteractive` does.
+   */
+  async interactiveEndpoint(
+    sandbox: ProviderSandbox,
+    command: NormalizedCommand,
+    options: ProviderInteractiveOptions,
+  ): Promise<InteractiveEndpoint> {
+    const { signal } = options;
+    const instance = await this.connectRunning(sandbox);
+    const { url, token } = await instance.openInteractive({ signal });
+    await waitForTerminalServer(url, signal);
+    return { protocol: "vercel-sandbox", url, token, start: interactiveStartMessage(sandbox, command, options) };
+  }
+
+  /**
+   * Connects to the endpoint from `interactiveEndpoint`: a `start` message,
+   * then binary frames of terminal input and output, with JSON `resize` and
+   * `exit` messages.
    */
   async openInteractive(
     sandbox: ProviderSandbox,
@@ -247,12 +265,9 @@ export class VercelSandboxProvider implements SandboxProvider {
     options: ProviderInteractiveOptions,
   ): Promise<InteractiveSession> {
     const { signal } = options;
-    const instance = await this.connectRunning(sandbox);
-    const { url, token } = await instance.openInteractive({ signal });
-    await waitForTerminalServer(url, signal);
-
-    const socketUrl = new URL(url);
-    socketUrl.searchParams.set("token", token);
+    const endpoint = await this.interactiveEndpoint(sandbox, command, options);
+    const socketUrl = new URL(endpoint.url);
+    socketUrl.searchParams.set("token", endpoint.token);
     const socket = await openWebSocket(socketUrl, signal);
 
     let exitCode: number | null = null;
@@ -288,20 +303,7 @@ export class VercelSandboxProvider implements SandboxProvider {
     socket.addEventListener("close", () => controller.end(exitCode));
 
     // Already ended if `signal` aborted as the socket opened.
-    if (!controller.ended) {
-      const env = { TERM: "xterm-256color", ...sandbox.spec.env, ...command.env };
-      socket.send(
-        JSON.stringify({
-          type: "start",
-          command: command.cmd,
-          args: command.args,
-          env: Object.entries(env).map(([key, value]) => `${key}=${value}`),
-          cwd: command.cwd,
-          cols: options.cols,
-          rows: options.rows,
-        }),
-      );
-    }
+    if (!controller.ended) socket.send(JSON.stringify(endpoint.start));
     return controller.session;
   }
 

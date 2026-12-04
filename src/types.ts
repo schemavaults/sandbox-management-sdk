@@ -209,8 +209,62 @@ export interface InteractiveOptions {
   cols?: number;
   /** Terminal height in rows. Default 24. */
   rows?: number;
-  /** Aborting cancels opening the session, or closes it once open. */
+  /**
+   * Resume the sandbox first if it is stopped. Defaults to the manager's
+   * `autoResume`. With `false`, a stopped sandbox throws `SandboxStateError`.
+   */
+  resume?: boolean;
+  /**
+   * Aborting cancels opening the session, or closes it once open. For
+   * `interactiveEndpoint`, it cancels the request.
+   */
   signal?: AbortSignal;
+}
+
+/**
+ * Where and how to connect to a terminal in a sandbox, from
+ * `SandboxManager.interactiveEndpoint`, for a client that connects on its own,
+ * such as a browser.
+ *
+ * Whoever holds it gets the terminal: they can send any `start` message, so
+ * the `command` it was made for does not limit what they can run, and `start`
+ * carries the sandbox's `spec.env`.
+ */
+export interface InteractiveEndpoint {
+  /**
+   * What the terminal server speaks. `"vercel-sandbox"`, the protocol of the
+   * Vercel Sandbox CLI's interactive mode, is the only one so far:
+   *
+   * 1. Open a WebSocket to `url` with `token` as its `token` query parameter.
+   * 2. Send `start` as JSON text.
+   * 3. Send terminal input as binary frames, and `{"type":"resize","cols":…,"rows":…}` as JSON text.
+   * 4. Binary frames from the server are terminal output. JSON text frames are
+   *    control messages: `{"type":"exit","code":…}` reports the command's exit
+   *    code. The socket closes when the session ends.
+   */
+  protocol: "vercel-sandbox";
+  /** The terminal server's WebSocket URL, without the token. */
+  url: string;
+  /** Access token for `url`, sent as its `token` query parameter. */
+  token: string;
+  /** The first message to send once connected. */
+  start: InteractiveStartMessage;
+}
+
+/**
+ * Starts the command in the terminal. Change `cols` and `rows` to the
+ * client's terminal size before sending it, if they differ.
+ */
+export interface InteractiveStartMessage {
+  type: "start";
+  command: string;
+  args: string[];
+  /** `KEY=value` pairs: `TERM`, then the sandbox's `spec.env`, then the command's `env`. */
+  env: string[];
+  /** Absolute working directory. */
+  cwd: string;
+  cols: number;
+  rows: number;
 }
 
 /**

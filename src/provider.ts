@@ -1,6 +1,7 @@
 import type {
   ExecOptions,
   ExecResult,
+  InteractiveEndpoint,
   InteractiveSession,
   MainProcessInfo,
   NormalizedCommand,
@@ -41,11 +42,14 @@ export interface ResolvedSandboxFile {
   mode: number;
 }
 
-/** Options for `SandboxProvider.openInteractive`, with defaults applied. */
+/** Options for `SandboxProvider.openInteractive` and `interactiveEndpoint`, with defaults applied. */
 export interface ProviderInteractiveOptions {
   cols: number;
   rows: number;
-  /** Aborting cancels opening the session, or closes it once open. */
+  /**
+   * Aborting cancels opening the session, or closes it once open. For
+   * `interactiveEndpoint`, it cancels the request.
+   */
   signal?: AbortSignal;
 }
 
@@ -112,4 +116,15 @@ export interface SandboxProvider {
     command: NormalizedCommand,
     options: ProviderInteractiveOptions,
   ): Promise<InteractiveSession>;
+  /**
+   * Prepare a terminal for `command` like `openInteractive` does, but return
+   * how to connect to it instead of connecting, for a client that connects on
+   * its own. Resolve once the terminal accepts connections. Optional: the
+   * manager reports a provider without it as unsupported.
+   */
+  interactiveEndpoint?(
+    sandbox: ProviderSandbox,
+    command: NormalizedCommand,
+    options: ProviderInteractiveOptions,
+  ): Promise<InteractiveEndpoint>;
 }
