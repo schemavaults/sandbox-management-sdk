@@ -13,9 +13,9 @@
   },
   "dependencies": {
     "@schemavaults/theme": "0.30.0",
-    "@schemavaults/ui": "0.119.0",
+    "@schemavaults/ui": "0.128.0",
     "lucide-react": "0.575.0",
-    "next": "16.4.3",
+    "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "three": "0.186.1"
