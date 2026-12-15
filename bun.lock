@@ -6,7 +6,7 @@
       "name": "@schemavaults/sandbox-management-sdk",
       "devDependencies": {
         "@eslint/js": "10.0.1",
-        "@schemavaults/dbh": "0.14.0",
+        "@schemavaults/dbh": "0.15.2",
         "@types/bun": "1.4.4",
         "@types/dockerode": "4.0.2",
         "@types/node": "24.19.2",
@@ -95,7 +95,7 @@
 
     "@protobufjs/utf8": ["@protobufjs/utf8@1.1.2", "", {}, "sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug=="],
 
-    "@schemavaults/dbh": ["@schemavaults/dbh@0.14.0", "", { "dependencies": { "@neondatabase/serverless": "1.0.1", "kysely": "0.29.2", "kysely-neon": "1.3.0", "pg": "8.21.0" }, "bin": { "dbh": "dist-cli/cli.js" } }, "sha512-0RUcYJXmqRaBfxLLEnTY6Yws3U+PA69Q0uQ6MNJIiiWw/I+9ksVIdUO2+xXGzd28WZhnfhEgxyHEGr7rXpw+xQ=="],
+    "@schemavaults/dbh": ["@schemavaults/dbh@0.15.2", "", { "dependencies": { "@neondatabase/serverless": "1.0.1", "kysely": "0.29.2", "kysely-neon": "1.3.0", "pg": "8.21.0" }, "bin": { "dbh": "dist-cli/cli.js" } }, "sha512-Doe76MQJXCFvUb4QbgbeXrYUB3cHvq/WCqZ+20XrVIFT4O+WdYyLk0oRK19VL4fevNybiCTsXzoM7Xdtd7UYiQ=="],
 
     "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
 

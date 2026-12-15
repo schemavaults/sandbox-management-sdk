@@ -104,7 +104,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@schemavaults/dbh": "0.14.0",
+    "@schemavaults/dbh": "0.15.2",
     "@types/bun": "1.4.4",
     "@types/dockerode": "4.0.2",
     "@types/node": "24.19.2",
